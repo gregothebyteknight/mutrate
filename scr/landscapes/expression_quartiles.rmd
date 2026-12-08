@@ -15,8 +15,8 @@ library(GenomicRanges)
 ```{r}
 rpkm_data <- read_tsv("data/landscapes/features/57epigenomes.RPKM.pc.gz")
 gene_meta <- read_tsv("data/landscapes/features/Ensembl_v65.Gencode_v10.ENSG.gene_info.txt", #nolint
-                      col_names = FALSE)
-rpkm_e116 <- rpkm_data |> select(gene_id, E116)
+                      col_names = FALSE) # nrow = 52475 nolint
+rpkm_e116 <- rpkm_data |> select(gene_id, E116) # nrow = 19795 nolint
 pc_names <- rpkm_data$gene_id
 
 names(gene_meta) <- c("gene_id", "chr", "start", "end", "strand",
@@ -26,7 +26,7 @@ rm(rpkm_data)
 ```
 
 ```{r}
-genome_ranges_10kb <- read_csv("data/landscapes/hg19_1Mb_coords.csv")
+genome_ranges_10kb <- read_csv("data/hg19/hg19_1Mb_coords.csv")
 
 regions <- GRanges(
   seqnames = genome_ranges_10kb$chr,
@@ -113,6 +113,7 @@ write.csv(expression_quartile_table,
 gene_meta |> count(gene_type, sort = TRUE)
 ```
 
+## Distance to the nearest expressed gene
 ### Non-protein coding genes
 ```{r}
 rpkm_nc <- read_tsv("data/landscapes/features/57epigenomes.RPKM.nc.gz") |>
@@ -125,3 +126,54 @@ gene_meta |>
   filter(gene_id %in% nc_names) |>
   left_join(rpkm_nc, by = "gene_id")
 ```
+Combine coding and non-coding genes for expression quartile classification
+```{r}
+rpkm_all <- bind_rows(rpkm_e116, rpkm_nc)
+quartiles_all <- quantile(rpkm_all$E116,
+                          probs = c(0, 0.75, 1),
+                          na.rm = TRUE)
+
+rpkm_all <- rpkm_all |>
+  mutate(if_expressed = cut(E116,
+                                   breaks = quartiles_all,
+                                   labels = c("Not Expressed", "Expressed"),
+                                   include.lowest = TRUE)) |>
+  mutate(if_expressed = ifelse(E116 == 0, "Not Expressed",
+                                      as.character(if_expressed)))
+```
+
+```{r}
+# merge with the gene metadata
+genes_present <- rpkm_all$gene_id
+
+expr_genes <- gene_meta |>
+  filter(gene_id %in% genes_present) |>
+  left_join(rpkm_all |>
+              select(gene_id, if_expressed),
+            by = "gene_id") |>
+  filter(if_expressed == "Expressed")
+```
+
+```{r}
+expr_genes_gr <- GRanges(
+  seqnames = paste0("chr", expr_genes$chr),
+  ranges = IRanges(start = expr_genes$start,
+                   end = expr_genes$end)
+)
+# compute the minimal distance to the nearest expressed gene
+# for each intergenic region
+distance <- distanceToNearest(regions, expr_genes_gr)
+```
+
+```{r}
+distance_tibble <- as_tibble(distance) |>
+  mutate(kb_id = genome_ranges_10kb$kb_id[queryHits],
+         distance_to_nearest_expressed_gene = log10(distance + 1)) |>
+  select(kb_id, distance_to_nearest_expressed_gene)
+
+write.csv(distance_tibble,
+          "data/landscapes/features/distance_to_nearest_expressed_gene.csv",
+          row.names = FALSE)
+```
+
+

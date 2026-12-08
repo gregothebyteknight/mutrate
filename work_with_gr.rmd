@@ -5,6 +5,7 @@ library(BSgenome)
 library(Biostrings)
 library(GenomicRanges)
 library(rtracklayer)
+library(Gviz)
 
 setwd(this.path::here())
 getwd()
@@ -63,7 +64,7 @@ write.csv(coords, "data/landscapes/hg19_1Mb_coords.csv", row.names = FALSE)
 ### and then map kb_id and mb_id from coordinates file to the VCF file based on chromosome and position.
 ```{r}
 vcf_b <- read.csv("data/landscapes/SNV_BMemoryDF.vcf", sep = "\t")
-coords <- read.csv("data/landscapes/hg19_1Mb_coords.csv")
+coords <- read.csv("data/hg19/hg19_1Mb_coords.csv")
 ```
 
 ```{r}
@@ -258,6 +259,145 @@ features$replication_wave_signal <- replication_table$wave_signal
 ```
 
 ```{r}
-write.csv(features, "data/landscapes/features/features_10kb.csv", 
+write.csv(features, "data/landscapes/features/features_10kb.csv",
           row.names = FALSE)
+```
+
+### Export the mutation count as genomic ranges
+# for each 10kb region, to visualize in IGV or UCSC genome browser
+```{r}
+# Create a GRanges object for the mutation ounts
+vcf_b <- read.csv("data/landscapes/SNV_BMemoryDF_with_sub_and_coords.vcf")
+
+mut_df <- vcf_b |>
+  dplyr::group_by(kb_id) |>
+  dplyr::summarize(mutation_count = dplyr::n()) |>
+  dplyr::mutate(chr = sub(":.*", "", kb_id),
+                start = as.numeric(sub(".*:", "", kb_id)),
+                end = start + 9999) |>
+  dplyr::select(chr, start, end, mutation_count)
+
+# IgH mask
+chr_igh <- "chr14"
+coords_igh <- c(106052774, 107288051)
+
+# Filter in mutations that are in the IgH region +- 100kb
+mut_igh_df <- mut_df |>
+  dplyr::filter(chr == chr_igh &
+                  start >= coords_igh[1] - 100000 &
+                  end <= coords_igh[2] + 100000)
+
+# Create a GRanges object for the IgH mutations
+mut_igh_gr <- makeGRangesFromDataFrame(mut_igh_df,
+                                       keep.extra.columns = TRUE,
+                                       seqnames.field = "chr",
+                                       start.field = "start",
+                                       end.field = "end")
+
+
+# Export the GRanges object to Gviz format for visualization
+axis_track <- GenomeAxisTrack()
+
+igh_genes <- read.table(
+  "data/landscapes/features/Ensembl_v65.Gencode_v10.ENSG.gene_info.txt",
+  sep = "\t", quote = "", header = FALSE, stringsAsFactors = FALSE,
+  fill = TRUE
+) |>
+  dplyr::mutate(
+    chr = trimws(as.character(V2)),
+    start = as.numeric(V3),
+    end = as.numeric(V4)
+  ) |>
+  dplyr::filter(
+    !is.na(chr), chr == "14",
+    !is.na(start), !is.na(end),
+    start <= coords_igh[2] + 100000,
+    end >= coords_igh[1] - 100000
+  ) |>
+  dplyr::mutate(
+    V7 = trimws(as.character(V7)),
+    V7 = dplyr::na_if(V7, ""),
+    V7 = dplyr::coalesce(V7, "Unknown")
+  )
+
+gene_gr <- GRanges(
+  seqnames = rep(chr_igh, nrow(igh_genes)),
+  ranges = IRanges(start = igh_genes$start, end = igh_genes$end),
+  strand = ifelse(igh_genes$V5 == "1", "+", "-"),
+  gene = igh_genes$V7
+)
+
+gntrack <- GeneRegionTrack(
+  gene_gr,
+  name = "Gene Model",
+  chromosome = chr_igh,
+  group = igh_genes$V6,
+  genome = "hg19",
+  gene = igh_genes$V7,
+  showId = TRUE,
+  geneSymbol = TRUE,
+)
+
+mut_track <- DataTrack(range = mut_igh_gr,
+                       data = mut_igh_gr$mutation_count,
+                       type = "h", # histogram-like vertical bars per 10kb bin
+                       name = "Mutation Count",
+                       chromosome = chr_igh,
+                       genome = "hg19")
+
+plotTracks(list(axis_track, gntrack, mut_track),
+           from = 106052774, to = 107288051)
+```
+
+```{r}
+gene_tracks <- lapply(sort(unique(igh_genes$V6)), function(type) {
+  genes <- dplyr::filter(igh_genes, V6 == type)
+
+  gr <- GRanges(
+    seqnames = rep(chr_igh, nrow(genes)),
+    ranges = IRanges(start = genes$start, end = genes$end),
+    strand = ifelse(genes$V5 == "1", "+", "-"),
+    gene = genes$V1,
+    symbol = genes$V7
+  )
+
+  GeneRegionTrack(
+    gr,
+    name = type,
+    chromosome = chr_igh,
+    genome = "hg19",
+    showId = TRUE,
+    geneSymbol = TRUE,
+  )
+})
+
+plotTracks(
+  c(list(axis_track), gene_tracks, list(mut_track)),
+  from = 106052774, to = 107288051
+)
+```
+
+# Export mutations as as bigwig file
+```{r}
+# Number of genes per type in the IgH region
+igh_genes |>
+  dplyr::group_by(V6) |>
+  dplyr::summarize(types_n = n()) |>
+  dplyr::arrange(desc(types_n))
+```
+
+```{r}
+mut_igh_gr$score <- as.numeric(mut_igh_gr$mutation_count)
+if (anyNA(mut_igh_gr$score) || any(!is.finite(mut_igh_gr$score))) {
+  stop("BigWig scores must be finite numeric mutation counts.")
+}
+
+hg19_reference <- BSgenome::getBSgenome("BSgenome.Hsapiens.UCSC.hg19")
+seqinfo(mut_igh_gr) <- seqinfo(hg19_reference)[seqlevels(mut_igh_gr)]
+mut_igh_gr <- sort(mut_igh_gr)
+
+rtracklayer::export.bw(
+  mut_igh_gr,
+  "data/landscapes/features/mutation_count_igh.bw"
+)
 ```

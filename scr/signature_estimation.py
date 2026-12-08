@@ -256,9 +256,11 @@ def signatures_visualization(
         args = parser.parse_args()
 
         mutation_df = pd.read_csv(args.mutation_df)
+        signature_matrix = pd.read_csv(args.signature_matrix, sep="\t", index_col=0)
+        
         _, q_function_values, expected_counts_per_signature, normalized_matrix = em_algorithm(
             mutation_df=mutation_df,
-            cosmic_path=args.cosmic_path,
+            signature_matrix=signature_matrix,
             max_iter=args.max_iter,
             tol=args.tol,
             dirichlet_beta=args.dirichlet_beta
